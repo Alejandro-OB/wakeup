@@ -1,0 +1,9 @@
+# Contiene claves
+firmware/include/config.h
+
+firmware/.pio/
+.venv/
+__pycache__/
+
+# Contenido original de la ESP32; puede incluir claves
+respaldo/
