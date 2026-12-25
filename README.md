@@ -16,6 +16,7 @@ Encendido remoto de un PC mediante un bot de Telegram y una ESP32, con acceso po
 - [Solución de problemas](#solución-de-problemas)
 - [Limitaciones](#limitaciones)
 - [Estructura del proyecto](#estructura-del-proyecto)
+- [Licencia](#licencia)
 
 ## Arquitectura
 
@@ -240,3 +241,7 @@ pc/
 ├── evitar-suspension.sh      Desactiva la suspensión automática
 └── tailscale-personal.sh     Crea un segundo servicio de Tailscale
 ```
+
+## Licencia
+
+Distribuido bajo la licencia [MIT](LICENSE).
