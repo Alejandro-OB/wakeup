@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Pide los datos y genera include/config.h. Las claves no salen de este equipo,
-salvo el token, que se envía a Telegram para comprobarlo."""
+"""Pide los datos y genera include/config.h. Si ya existe, puede completar solo lo que falte.
+Las claves no salen de este equipo, salvo el token, que se envía a Telegram para comprobarlo."""
 import getpass
 import ipaddress
 import json
@@ -30,6 +30,77 @@ def api(token, metodo, **datos):
         sys.exit(f"Telegram respondió con el código {e.code} en {metodo}.")
     except OSError as e:
         sys.exit(f"No puedo conectar con Telegram: {e}")
+
+
+ORDENES = {
+    "encender": "Encender el PC",
+    "apagar": "Apagar el PC",
+    "reiniciar": "Reiniciar el PC",
+    "estado": "Ver si el PC está encendido",
+    "info": "Temperatura, memoria y disco del PC",
+    "esp32": "Conexión y salud de la ESP32",
+    "programar": "Encendidos programados",
+}
+
+
+def publicar_ordenes(token):
+    api(token, "setMyCommands",
+        commands=[{"command": c, "description": d} for c, d in ORDENES.items()])
+
+
+def zona_horaria():
+    """Regla POSIX de la zona del sistema, por ejemplo "<-05>5"."""
+    try:
+        datos = Path("/etc/localtime").read_bytes()
+        regla = datos.rstrip(b"\n").rsplit(b"\n", 1)[1].decode("ascii")
+        if datos.startswith(b"TZif") and regla.isprintable():
+            return regla
+    except (OSError, IndexError, UnicodeDecodeError):
+        pass
+    print("No detecto la zona horaria; los horarios usarán UTC.")
+    return "UTC0"
+
+
+def pedir_vigilancia():
+    print("\nOpcional: aviso si la ESP32 se desconecta, con un check de https://healthchecks.io")
+    while True:
+        url = getpass.getpass("Dirección https://hc-ping.com/... (no se muestra; Intro para omitir): ").strip()
+        if not url or re.fullmatch(r"https://hc-ping\.com/[\w/-]+", url, re.ASCII):
+            return url
+        print("Debe empezar por https://hc-ping.com/")
+
+
+def adicionales(existente=""):
+    """Líneas de configuración que no estén ya en el archivo existente."""
+    valores = {
+        "PC_CLAVE": lambda: secrets.token_hex(32),
+        "OTA_CLAVE": lambda: secrets.token_hex(16),
+        "ZONA_HORARIA": zona_horaria,
+        "HC_URL": pedir_vigilancia,
+    }
+    return "".join(f"#define {n} {cadena_c(f())}\n" for n, f in valores.items()
+                   if not re.search(rf"^#define {n}\b", existente, re.M))
+
+
+def guardar(contenido):
+    temporal = DESTINO.with_name("config.h.tmp")
+    temporal.unlink(missing_ok=True)
+    fd = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(contenido)
+    temporal.replace(DESTINO)
+
+
+def completar():
+    actual = DESTINO.read_text(encoding="utf-8")
+    token = re.search(r'^#define TG_TOKEN "([^"]+)"', actual, re.M)
+    if not token:
+        sys.exit("El archivo actual no contiene el token. Vuelve a ejecutar y elige reemplazarlo.")
+    nuevas = adicionales(actual)
+    publicar_ordenes(token[1])
+    if nuevas:
+        guardar(actual.rstrip("\n") + "\n" + nuevas)
+    print("Configuración completa." if nuevas else "No faltaba ningún dato.")
 
 
 def cadena_c(texto):
@@ -80,8 +151,11 @@ def vincular(token):
 
 
 def main():
-    if DESTINO.exists() and input(f"{DESTINO} ya existe. ¿Reemplazarlo? [s/N] ").lower() != "s":
-        sys.exit("Sin cambios.")
+    if DESTINO.exists():
+        print(f"{DESTINO} ya existe.")
+        if input("¿Reemplazarlo por completo? Con N solo se añade lo que falte. [s/N] ").strip().lower() != "s":
+            completar()
+            return
     pc_mac, pc_ip = pedir_pc()
     ssid = input("Nombre del WiFi (2,4 GHz): ")
     clave = getpass.getpass("Clave del WiFi (no se muestra): ")
@@ -94,9 +168,7 @@ def main():
         sys.exit("El token tiene un formato incorrecto.")
     print(f"Bot reconocido: @{api(token, 'getMe')['username']}")
     usuario = vincular(token)
-    api(token, "setMyCommands", commands=[
-        {"command": "encender", "description": "Encender el PC"},
-        {"command": "estado", "description": "Ver si el PC está encendido"}])
+    publicar_ordenes(token)
 
     contenido = f"""// Generado por configurar.py. Contiene claves: no compartir.
 #pragma once
@@ -106,11 +178,8 @@ def main():
 #define TG_USUARIO {usuario}LL
 #define PC_MAC {pc_mac}
 #define PC_IP "{pc_ip}"
-"""
-    DESTINO.unlink(missing_ok=True)
-    fd = os.open(DESTINO, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(contenido)
+""" + adicionales()
+    guardar(contenido)
     print(f"Cuenta vinculada. Configuración guardada en {DESTINO}")
 
 

@@ -1,6 +1,6 @@
 # wakeup
 
-Encendido remoto de un PC mediante un bot de Telegram y una ESP32, con acceso posterior por SSH y escritorio remoto. No requiere abrir puertos en el router.
+Encendido, apagado y supervisión remotos de un PC mediante un bot de Telegram y una ESP32, con acceso posterior por SSH y escritorio remoto. No requiere abrir puertos en el router.
 
 ## Contenido
 
@@ -11,6 +11,7 @@ Encendido remoto de un PC mediante un bot de Telegram y una ESP32, con acceso po
   - [2. Configurar el bot y la ESP32](#2-configurar-el-bot-y-la-esp32)
   - [3. Configurar el acceso remoto](#3-configurar-el-acceso-remoto)
   - [4. Configurar el equipo cliente](#4-configurar-el-equipo-cliente)
+- [Actualización por WiFi](#actualización-por-wifi)
 - [Uso](#uso)
 - [Seguridad](#seguridad)
 - [Solución de problemas](#solución-de-problemas)
@@ -26,14 +27,17 @@ flowchart LR
     subgraph Red local
         E[ESP32] -- Wake-on-LAN --> P[PC]
     end
+    E -- "apagar, reiniciar, info" --> P
     E -- "consulta por HTTPS" --> T
+    E -. "señal periódica" .-> H[Healthchecks.io]
     C -- "SSH y RDP por Tailscale" --> P
 ```
 
 1. La ESP32 permanece encendida en la red local y consulta el bot de Telegram.
 2. Al recibir `/encender`, envía un paquete Wake-on-LAN al PC.
 3. Comprueba por ping que el PC responde y notifica el resultado.
-4. Con el PC encendido, el acceso se realiza por SSH o RDP a través de Tailscale.
+4. Para apagar, reiniciar o consultar el PC, envía una orden firmada a un servicio local.
+5. Con el PC encendido, el acceso se realiza por SSH o RDP a través de Tailscale.
 
 ## Requisitos
 
@@ -49,6 +53,7 @@ flowchart LR
 - Linux con systemd, NetworkManager y `ethtool`.
 - Python 3.9 o posterior.
 - Cuenta de Telegram.
+- Opcional: cuenta gratuita de [Healthchecks.io](https://healthchecks.io) para recibir un aviso si la ESP32 se desconecta.
 - Para el acceso remoto: OpenSSH, Tailscale y GNOME con GDM.
 
 Probado en Fedora 45 Workstation con una placa MSI B550M PRO-VDH WIFI, una tarjeta Realtek RTL8111 y una ESP32-D0WD-V3.
@@ -94,9 +99,17 @@ Los comandos se ejecutan desde la raíz del repositorio.
    python3 firmware/configurar.py
    ```
 
-   El asistente solicita los datos del PC, el WiFi y el token. Después muestra un código de seis dígitos que debe enviarse al bot para vincular la única cuenta autorizada. El resultado se guarda en `firmware/include/config.h`, excluido de git.
+   El asistente solicita los datos del PC, el WiFi, el token y, de forma opcional, la dirección de un *check* de Healthchecks.io. Para este último se recomienda un periodo y un margen de 5 minutos. Después muestra un código de seis dígitos que debe enviarse al bot para vincular la única cuenta autorizada. El resultado se guarda en `firmware/include/config.h`, excluido de git. Si el archivo ya existe, el asistente permite añadir solo los datos que falten.
 
-4. Conecte la ESP32 por USB y cargue el firmware:
+4. Instale en el PC el servicio que atiende las órdenes de apagado, reinicio e información:
+
+   ```bash
+   sudo bash pc/instalar-agente.sh
+   ```
+
+   Utiliza el puerto TCP 19765 y solo acepta conexiones de la red local. Debe reinstalarse si cambia la configuración generada.
+
+5. Conecte la ESP32 por USB y cargue el firmware:
 
    ```bash
    .venv/bin/pio run -d firmware -t upload
@@ -104,9 +117,9 @@ Los comandos se ejecutan desde la raíz del repositorio.
 
    El usuario necesita acceso al puerto serie; en Fedora, mediante el grupo `dialout`.
 
-5. Compruebe que el bot envía el mensaje `🔌 ESP32 conectada y lista.` y traslade la ESP32 a su cargador.
+6. Traslade la ESP32 a su cargador, preferiblemente cerca del router, y compruebe que el bot envía `🔌 ESP32 conectada y lista`.
 
-6. Apague el PC y verifique que `/encender` lo inicia.
+7. Apague el PC y verifique que `/encender` lo inicia.
 
 ### 3. Configurar el acceso remoto
 
@@ -167,16 +180,38 @@ Las instrucciones siguientes corresponden a Fedora. En los ejemplos, sustituya `
 
 En Android pueden utilizarse Tailscale, Termux para SSH y un cliente RDP.
 
+## Actualización por WiFi
+
+Tras la primera carga por USB, el firmware puede actualizarse desde cualquier equipo de la misma red que tenga el repositorio y su `config.h`, incluido el propio PC a través de SSH:
+
+```bash
+bash firmware/actualizar.sh
+```
+
+La versión nueva se da por válida cuando consigue comunicarse con Telegram. Si se bloquea al arrancar o no lo consigue en 5 minutos, la ESP32 vuelve a la versión anterior. Espere el mensaje de confirmación del bot antes de apagar el PC.
+
 ## Uso
 
-| Acción | Procedimiento |
+El bot muestra botones para las órdenes habituales.
+
+| Orden | Resultado |
 |---|---|
-| Encender el PC | Enviar `/encender` al bot |
-| Consultar el estado | Enviar `/estado` al bot |
+| `/encender` | Enciende el PC y avisa cuando responde |
+| `/apagar`, `/reiniciar` | Solicita confirmación, válida durante 1 minuto |
+| `/estado` | Estado del PC y de la ESP32 |
+| `/info` | Temperatura, memoria, disco y contenedores del PC |
+| `/esp32` | Señal WiFi, memoria, último reinicio y versión de la ESP32 |
+| `/programar 7:30 lun-vie` | Programa un encendido; sin argumentos, muestra los existentes y permite borrarlos |
+
+El bot avisa también cuando el PC se enciende o se apaga, cuando el WiFi de la ESP32 es débil y cuando la placa se reinicia.
+
+| Acceso remoto | Procedimiento |
+|---|---|
 | Abrir una terminal | `ssh <usuario>@<ip-tailscale>` |
 | Ver el escritorio | Conectar por RDP a `<ip-tailscale>:3389` |
-| Apagar el PC | `systemctl poweroff` en una terminal del PC |
 
+- `/apagar` y `/reiniciar` cierran las aplicaciones sin guardar los cambios.
+- Los horarios utilizan la zona del PC en el que se ejecutó el asistente. Admiten hasta 10 entradas y se conservan sin alimentación.
 - `/estado` puede tardar unos 16 segundos en reflejar un apagado.
 - Si el PC no responde en 3 minutos tras `/encender`, el bot envía un aviso.
 - El escritorio remoto solicita primero sus propias credenciales y después las del sistema.
@@ -185,6 +220,8 @@ En Android pueden utilizarse Tailscale, Termux para SSH y un cliente RDP.
 ## Seguridad
 
 - El bot solo atiende a la cuenta vinculada, en chat privado, y descarta mensajes con más de 2 minutos de antigüedad.
+- El servicio del PC solo admite tres órdenes fijas. Cada una se firma con HMAC-SHA256 sobre un reto de un solo uso, por lo que no puede reutilizarse. No existe ejecución de comandos arbitrarios.
+- La actualización por WiFi exige contraseña, pero el firmware, que contiene las claves, viaja sin cifrado propio por la red local. Utilice una red de confianza.
 - La ESP32 valida el certificado TLS de Telegram y solo inicia conexiones salientes hacia internet.
 - `firmware/include/config.h` contiene la clave del WiFi y el token del bot. No debe publicarse. Ambos datos quedan también almacenados sin cifrar en la ESP32.
 - Si el token se filtra, revóquelo con `/revoke` en @BotFather, ejecute de nuevo el asistente y vuelva a cargar el firmware.
@@ -206,6 +243,8 @@ Para consultar los mensajes de la ESP32:
 | `código 401` | Token incorrecto o revocado |
 | `código 409` | Otro programa está consultando el mismo bot |
 | Código negativo con error de certificado | Telegram cambió de autoridad certificadora; actualizar `firmware/include/ca.h` |
+| La ESP32 no conecta al WiFi mientras está unida al PC por USB | Probarla con un cargador independiente |
+| `El servicio del PC no responde` | Revisar `systemctl status wakeup-agente` y el puerto 19765 |
 | El PC no enciende | Revisar la BIOS y que la ESP32 no esté en una red de invitados |
 | El PC enciende, pero figura como apagado | La IP del PC cambió o el firewall bloquea el ping |
 | El teléfono pierde internet al activar Tailscale | Desactivar *Use Tailscale DNS* en la aplicación |
@@ -231,15 +270,19 @@ loginctl terminate-session <id>
 ```
 firmware/
 ├── configurar.py             Asistente de configuración
+├── actualizar.sh             Actualización por WiFi
 ├── platformio.ini            Configuración de compilación
 ├── include/
-│   ├── ca.h                  Certificado raíz utilizado por Telegram
-│   └── config.example.h      Plantilla de configuración
+│   ├── ca.h                  Certificados raíz de Telegram y Healthchecks.io
+│   ├── config.example.h      Plantilla de configuración
+│   └── horarios.h            Interpretación de los encendidos programados
 └── src/main.cpp              Firmware de la ESP32
 pc/
 ├── activar-wol.sh            Activa Wake-on-LAN
 ├── evitar-suspension.sh      Desactiva la suspensión automática
-└── tailscale-personal.sh     Crea un segundo servicio de Tailscale
+├── instalar-agente.sh        Instala el servicio de órdenes
+├── tailscale-personal.sh     Crea un segundo servicio de Tailscale
+└── wakeup_agente.py          Servicio de apagado, reinicio e información
 ```
 
 ## Licencia

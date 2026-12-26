@@ -1,5 +1,6 @@
 # Contiene claves
 firmware/include/config.h
+firmware/include/config.h.tmp
 
 firmware/.pio/
 .venv/
